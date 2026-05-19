@@ -11,6 +11,7 @@ public struct LatexTransformer: MarkdownProcessor {
     public init() {}
 
     public func process(_ document: Document) -> Document {
+        guard mayContainLatex(document) else { return document }
         let processedBlocks = document.blocks.flatMap { processBlockForLatex($0) }
         return Document(blocks: processedBlocks, metadata: document.metadata)
     }
@@ -18,6 +19,7 @@ public struct LatexTransformer: MarkdownProcessor {
     // MARK: - Block Processing
 
     private func processBlockForLatex(_ block: BlockNode) -> [BlockNode] {
+        guard mayContainLatex(block) else { return [block] }
         switch block {
         case .document(let children):
             return [.document(children.flatMap { processBlockForLatex($0) })]
@@ -104,7 +106,8 @@ public struct LatexTransformer: MarkdownProcessor {
     // MARK: - Inline Processing
 
     private func processInlines(_ inlines: [InlineNode]) -> [InlineNode] {
-        inlines.flatMap { processInline($0) }
+        guard mayContainLatex(inlines) else { return inlines }
+        return inlines.flatMap { processInline($0) }
     }
 
     private func processInline(_ inline: InlineNode) -> [InlineNode] {
@@ -139,6 +142,7 @@ public struct LatexTransformer: MarkdownProcessor {
     // MARK: - Inline LaTeX Parsing
 
     private func parseInlineLatex(from text: String) -> [InlineNode] {
+        guard textMayContainLatex(text) else { return [.text(text)] }
         var result: [InlineNode] = []
         var i = text.startIndex
         var textStart = text.startIndex // tracks start of pending plain text
@@ -247,5 +251,49 @@ public struct LatexTransformer: MarkdownProcessor {
             i = text.index(after: i)
         }
         return nil
+    }
+
+    private func mayContainLatex(_ document: Document) -> Bool {
+        document.blocks.contains { mayContainLatex($0) }
+    }
+
+    private func mayContainLatex(_ block: BlockNode) -> Bool {
+        switch block {
+        case .document(let children), .blockQuote(let children):
+            return children.contains { mayContainLatex($0) }
+        case .heading(_, let content), .paragraph(let content):
+            return mayContainLatex(content)
+        case .orderedList(_, _, let items), .unorderedList(_, let items):
+            return items.contains { item in item.children.contains { mayContainLatex($0) } }
+        case .table(_, let head, let body):
+            if head.cells.contains(where: { mayContainLatex($0.content) }) { return true }
+            return body.contains { row in row.cells.contains { mayContainLatex($0.content) } }
+        case .blockDirective(_, _, let children):
+            return children.contains { mayContainLatex($0) }
+        default:
+            return false
+        }
+    }
+
+    private func mayContainLatex(_ inlines: [InlineNode]) -> Bool {
+        inlines.contains { inline in
+            switch inline {
+            case .text(let text):
+                return textMayContainLatex(text)
+            case .emphasis(let children), .strong(let children), .strikethrough(let children):
+                return mayContainLatex(children)
+            case .link(_, _, let children), .image(_, _, let children):
+                return mayContainLatex(children)
+            default:
+                return false
+            }
+        }
+    }
+
+    private func textMayContainLatex(_ text: String) -> Bool {
+        for byte in text.utf8 {
+            if byte == 36 || byte == 92 { return true }
+        }
+        return false
     }
 }

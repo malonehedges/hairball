@@ -439,6 +439,13 @@ public final class StreamingMarkdownRenderer: ObservableObject {
     private var lastUpdateTime: Date = .distantPast
     /// Previous block list — used to detect structural instability in the last block
     private var previousBlocks: [BlockNode] = []
+    private var stablePrefixLength = 0
+    private var stableBlocks: [BlockNode] = []
+    private var latestStableBoundary: Int?
+    private var boundaryScanOffset = 0
+    private var boundaryInsideFence = false
+    private var boundaryPreviousWasNewline = false
+    private var boundaryCurrentLine = ""
 
     // MARK: - Init
 
@@ -462,6 +469,7 @@ public final class StreamingMarkdownRenderer: ObservableObject {
     /// Append a token/chunk of markdown text.
     public func append(_ text: String) {
         rawText += text
+        scanStableBoundaries(in: text)
         isEmpty = false
         scheduleUpdate()
     }
@@ -482,6 +490,13 @@ public final class StreamingMarkdownRenderer: ObservableObject {
         isFinished = false
         isEmpty = true
         lastUpdateTime = .distantPast
+        stablePrefixLength = 0
+        stableBlocks = []
+        latestStableBoundary = nil
+        boundaryScanOffset = 0
+        boundaryInsideFence = false
+        boundaryPreviousWasNewline = false
+        boundaryCurrentLine = ""
     }
 
     /// Replace all content.
@@ -515,10 +530,9 @@ public final class StreamingMarkdownRenderer: ObservableObject {
 
     private func performUpdate() {
         lastUpdateTime = Date()
-        var doc = fullParser.parse(rawText)
-        for processor in processors {
-            doc = processor.process(doc)
-        }
+        let doc = (isFinished || !canUseIncrementalStreamingParse)
+            ? parseAndProcess(rawText)
+            : parseIncrementalStreamingDocument()
 
         let newBlocks: [BlockNode]
         if isFinished {
@@ -535,6 +549,71 @@ public final class StreamingMarkdownRenderer: ObservableObject {
         self.document = Document(blocks: newBlocks, metadata: doc.metadata)
         self.identifiedBlocks = IdentifiedBlock.identify(newBlocks)
         self.previousBlocks = doc.blocks
+    }
+
+    private var canUseIncrementalStreamingParse: Bool {
+        processors.allSatisfy { processor in
+            processor is DefaultMarkdownProcessor ||
+            processor is LatexTransformer ||
+            processor is AutoLinkTransformer ||
+            processor is CitationProcessor
+        }
+    }
+
+    private func parseAndProcess(_ markdown: String) -> Document {
+        var doc = fullParser.parse(markdown)
+        for processor in processors {
+            doc = processor.process(doc)
+        }
+        return doc
+    }
+
+    private func parseIncrementalStreamingDocument() -> Document {
+        guard !rawText.isEmpty else { return Document(blocks: []) }
+        guard let boundary = latestStableBoundary, boundary > stablePrefixLength else {
+            if stablePrefixLength > 0, rawText.count >= stablePrefixLength {
+                let tail = String(rawText.dropFirst(stablePrefixLength))
+                if tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return Document(blocks: stableBlocks)
+                }
+                return Document(blocks: stableBlocks + parseAndProcess(tail).blocks)
+            }
+            return parseAndProcess(rawText)
+        }
+
+        let stableStart = rawText.index(rawText.startIndex, offsetBy: stablePrefixLength)
+        let stableEnd = rawText.index(rawText.startIndex, offsetBy: boundary)
+        let newStableText = String(rawText[stableStart..<stableEnd])
+        if !newStableText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            stableBlocks += parseAndProcess(newStableText).blocks
+        }
+        stablePrefixLength = boundary
+
+        let tail = String(rawText.dropFirst(boundary))
+        if tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return Document(blocks: stableBlocks)
+        }
+        return Document(blocks: stableBlocks + parseAndProcess(tail).blocks)
+    }
+
+    private func scanStableBoundaries(in appendedText: String) {
+        for character in appendedText {
+            boundaryScanOffset += 1
+            if character == "\n" {
+                let line = boundaryCurrentLine.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                    boundaryInsideFence.toggle()
+                }
+                if boundaryPreviousWasNewline && !boundaryInsideFence {
+                    latestStableBoundary = boundaryScanOffset
+                }
+                boundaryPreviousWasNewline = true
+                boundaryCurrentLine.removeAll(keepingCapacity: true)
+            } else {
+                boundaryPreviousWasNewline = false
+                boundaryCurrentLine.append(character)
+            }
+        }
     }
 
     /// Prevents the last block from flashing during streaming.

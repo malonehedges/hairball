@@ -10,10 +10,78 @@ public struct Document: Equatable, Hashable, Sendable {
     }
 
     public var plainText: String {
-        blocks.map { plainText(from: $0) }.joined(separator: "\n")
+        var result = ""
+        appendPlainText(blocks, to: &result)
+        return result
     }
 
     // MARK: - Private helpers
+
+    private func appendPlainText(_ blocks: [BlockNode], to result: inout String) {
+        for (index, block) in blocks.enumerated() {
+            if index > 0 { result.append("\n") }
+            appendPlainText(from: block, to: &result)
+        }
+    }
+
+    private func appendPlainText(_ inlines: [InlineNode], to result: inout String) {
+        for inline in inlines {
+            appendPlainText(from: inline, to: &result)
+        }
+    }
+
+    private func appendPlainText(from block: BlockNode, to result: inout String) {
+        switch block {
+        case .document(let children):
+            appendPlainText(children, to: &result)
+        case .heading(_, let content), .paragraph(let content):
+            appendPlainText(content, to: &result)
+        case .codeBlock(_, let content), .htmlBlock(let content), .customBlock(_, let content), .latexBlock(let content):
+            result.append(content)
+        case .blockQuote(let children):
+            appendPlainText(children, to: &result)
+        case .orderedList(_, _, let items), .unorderedList(_, let items):
+            for (index, item) in items.enumerated() {
+                if index > 0 { result.append("\n") }
+                appendPlainText(item.children, to: &result)
+            }
+        case .table(_, let head, let body):
+            appendPlainText(from: head, to: &result)
+            if !head.cells.isEmpty && !body.isEmpty { result.append("\n") }
+            for (rowIndex, row) in body.enumerated() {
+                if rowIndex > 0 { result.append("\n") }
+                appendPlainText(from: row, to: &result)
+            }
+        case .thematicBreak:
+            break
+        case .blockDirective(_, _, let children):
+            appendPlainText(children, to: &result)
+        }
+    }
+
+    private func appendPlainText(from row: MarkdownTableRow, to result: inout String) {
+        for (index, cell) in row.cells.enumerated() {
+            if index > 0 { result.append("\t") }
+            appendPlainText(cell.content, to: &result)
+        }
+    }
+
+    private func appendPlainText(from inline: InlineNode, to result: inout String) {
+        switch inline {
+        case .text(let string), .inlineCode(let string), .inlineHTML(let string), .latex(let string), .customInline(_, let string):
+            result.append(string)
+        case .emphasis(let children), .strong(let children), .strikethrough(let children):
+            appendPlainText(children, to: &result)
+        case .link(_, _, let children), .image(_, _, let children):
+            appendPlainText(children, to: &result)
+        case .softBreak:
+            result.append(" ")
+        case .hardBreak, .lineBreak:
+            result.append("\n")
+        case .citation(_, _, let title):
+            result.append(title ?? "")
+        }
+    }
 
     private func plainText(from block: BlockNode) -> String {
         switch block {
