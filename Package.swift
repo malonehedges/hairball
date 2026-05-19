@@ -11,7 +11,6 @@ let package = Package(
     products: [
         .library(name: "Hairball", targets: ["Hairball"]),
         .library(name: "HairballUI", targets: ["HairballUI"]),
-        .executable(name: "hairball-benchmark", targets: ["HairballBenchmark"]),
         .executable(name: "hairball-fixture-exporter", targets: ["HairballFixtureExporter"]),
     ],
     dependencies: [
@@ -37,10 +36,6 @@ let package = Package(
         ),
         .testTarget(
             name: "HairballTests",
-            dependencies: ["Hairball", "HairballUI"]
-        ),
-        .executableTarget(
-            name: "HairballBenchmark",
             dependencies: ["Hairball", "HairballUI"]
         ),
         .executableTarget(
